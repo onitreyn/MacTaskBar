@@ -31,14 +31,15 @@ enum ScreenCoordinateConverter {
         cocoaToQuartz(rect)
     }
 
-    /// Экран, на котором находится точка/прямоугольник, заданный в Quartz-
-    /// координатах (например, `WindowInfo.frame`). Определяется по центру
-    /// прямоугольника. Fallback на `NSScreen.main`, если центр не попал ни в
-    /// один известный экран (например, окно осталось "за кадром" сразу после
-    /// отключения одного из мониторов).
-    static func screenContaining(quartzFrame: CGRect) -> NSScreen? {
-        let center = CGPoint(x: quartzFrame.midX, y: quartzFrame.midY)
-        return NSScreen.screens.first { cocoaToQuartz($0.frame).contains(center) } ?? NSScreen.main
+    /// Select the physical display with the largest window intersection.
+    /// Fallback is optional because moving an off-screen window must not be a no-op.
+    static func screenContaining(quartzFrame: CGRect, fallbackToMain: Bool = true) -> NSScreen? {
+        let screens = NSScreen.screens
+        let frames = screens.map { cocoaToQuartz($0.frame) }
+        if let index = ScreenGeometry.bestScreenIndex(window: quartzFrame, screens: frames) {
+            return screens[index]
+        }
+        return fallbackToMain ? NSScreen.main : nil
     }
 
     /// Высота системного menu bar в points. Меню-бар есть на КАЖДОМ экране

@@ -102,6 +102,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
         appMenu.addItem(.separator())
 
+        if #available(macOS 14.0, *) {
+            let previewItem = NSMenuItem(title: L10n.t("menu.enablePreviews"),
+                                         action: #selector(enableWindowPreviews),
+                                         keyEquivalent: "")
+            previewItem.target = self
+            appMenu.addItem(previewItem)
+        }
+
         let languageItem = NSMenuItem(title: L10n.t("menu.language"), action: nil, keyEquivalent: "")
         languageItem.submenu = languageMenu()
         appMenu.addItem(languageItem)
@@ -139,6 +147,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard let language = AppLanguage(rawValue: sender.tag) else { return }
         language.apply()
         L10n.reload()
+        setupPanels()
         // Пересобираем главное меню, чтобы подписи и галочка обновились на новом языке.
         setupMainMenu()
     }
@@ -152,6 +161,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         } else {
             DockController.shared.hide()
             item.state = .on
+        }
+    }
+
+    @objc private func enableWindowPreviews() {
+        if !CGPreflightScreenCaptureAccess() {
+            if !CGRequestScreenCaptureAccess(),
+               let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                NSWorkspace.shared.open(url)
+            }
         }
     }
 

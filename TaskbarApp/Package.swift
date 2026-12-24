@@ -10,6 +10,10 @@ let package = Package(
         .executableTarget(
             name: "TaskbarApp",
             path: "Sources/TaskbarApp"
+        ),
+        .testTarget(
+            name: "TaskbarAppTests",
+            dependencies: ["TaskbarApp"]
         )
     ]
 )

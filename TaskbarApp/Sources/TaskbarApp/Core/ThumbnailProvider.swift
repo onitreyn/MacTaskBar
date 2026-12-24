@@ -15,8 +15,8 @@ final class ThumbnailProvider {
     private init() {}
 
     func captureThumbnail(windowID: CGWindowID) async -> NSImage? {
-        guard CGPreflightScreenCaptureAccess() else {
-            CGRequestScreenCaptureAccess()
+        guard #available(macOS 14.0, *), CGPreflightScreenCaptureAccess() else {
+            // Access is requested only from the explicit menu item.
             return nil
         }
 
@@ -28,12 +28,14 @@ final class ThumbnailProvider {
 
             let filter = SCContentFilter(desktopIndependentWindow: scWindow)
             let config = SCStreamConfiguration()
-            config.width = max(Int(scWindow.frame.width), 1)
-            config.height = max(Int(scWindow.frame.height), 1)
+            let width = max(scWindow.frame.width, 1)
+            let height = max(scWindow.frame.height, 1)
+            let scale = min(640 / width, 400 / height, 1)
+            config.width = max(Int(width * scale), 1)
+            config.height = max(Int(height * scale), 1)
             config.showsCursor = false
 
             // SCScreenshotManager доступен с macOS 14; на 13 превью просто не показываем.
-            guard #available(macOS 14.0, *) else { return nil }
             let cgImage = try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config)
             return NSImage(cgImage: cgImage, size: scWindow.frame.size)
         } catch {

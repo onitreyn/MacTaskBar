@@ -8,13 +8,20 @@ import Combine
 /// экземпляров этого контроллера — один на NSScreen. Для MVP используется один
 /// экран (main), полноценный менеджер под все NSScreen.screens подключается отдельно.
 @MainActor
-final class TaskbarPanelController {
+final class TaskbarPanelController: NSObject {
 
     private let panel: TaskbarPanel
     private let stackView = NSStackView()
     private let startButton = StartButtonView()
     private let store: TaskbarStore
     private var cancellable: AnyCancellable?
+    private var tiles: [AppTileView] = []
+    private var tileIDs: [String] = []
+    private var lastShowsTitle: Bool?
+    private var lastTileWidth: CGFloat?
+    private var overflowApps: [RunningAppInfo] = []
+    private var overflowButton: NSButton?
+
 
     // Геометрия левой зоны с кнопкой "Пуск" (используется и в layout, и в расчёте ширины плиток).
     private let startButtonLeading: CGFloat = 8
@@ -24,6 +31,7 @@ final class TaskbarPanelController {
     init(screen: NSScreen, store: TaskbarStore) {
         self.panel = TaskbarPanel(screen: screen)
         self.store = store
+        super.init()
         setupStackView()
         subscribe()
     }
@@ -33,6 +41,7 @@ final class TaskbarPanelController {
     }
 
     func hide() {
+        tiles.forEach { $0.stopPreview() }
         panel.orderOut(nil)
     }
 
@@ -72,16 +81,32 @@ final class TaskbarPanelController {
     }
 
     private func render(apps: [RunningAppInfo]) {
-        stackView.views.forEach { $0.removeFromSuperview() }
+        let layout = layoutMetrics(appCount: apps.count)
+        let shown = Array(apps.prefix(layout.visibleCount))
+        overflowApps = Array(apps.dropFirst(layout.visibleCount))
+        let ids = shown.map { $0.id }
+        // Update existing tiles for changes in focus, previews or pin state.
+        if ids == tileIDs, layout.showsTitle == lastShowsTitle,
+           layout.tileWidth == lastTileWidth, layout.hasOverflow == (overflowButton != nil) {
+            for (tile, app) in zip(tiles, shown) {
+                tile.update(app: app, isPinned: app.bundleIdentifier.map { store.isPinned($0) } ?? false)
+            }
+            return
+        }
 
-        guard !apps.isEmpty else { return }
-
-        let (tileWidth, showsTitle) = layoutMetrics(appCount: apps.count)
-
-        for app in apps {
+        for view in stackView.views {
+            stackView.removeView(view)
+            view.removeFromSuperview()
+        }
+        tiles.removeAll()
+        overflowButton = nil
+        tileIDs = ids
+        lastShowsTitle = layout.showsTitle
+        lastTileWidth = layout.tileWidth
+        for app in shown {
             let tile = AppTileView(
                 app: app,
-                showsTitle: showsTitle,
+                showsTitle: layout.showsTitle,
                 isPinned: app.bundleIdentifier.map { store.isPinned($0) } ?? false,
                 onClick: { [weak self] tappedApp in
                     self?.handleTileClick(app: tappedApp)
@@ -106,43 +131,73 @@ final class TaskbarPanelController {
                 }
             )
             tile.translatesAutoresizingMaskIntoConstraints = false
-            tile.widthAnchor.constraint(equalToConstant: tileWidth).isActive = true
+            tile.widthAnchor.constraint(equalToConstant: layout.tileWidth).isActive = true
             tile.heightAnchor.constraint(equalToConstant: 32).isActive = true
             stackView.addView(tile, in: .leading)
+            tiles.append(tile)
+        }
+
+        if layout.hasOverflow {
+            let button = NSButton(title: "•••", target: self, action: #selector(showOverflow))
+            button.bezelStyle = .rounded
+            button.toolTip = L10n.t("taskbar.overflow")
+            button.setAccessibilityLabel(L10n.t("taskbar.overflow"))
+            button.translatesAutoresizingMaskIntoConstraints = false
+            button.widthAnchor.constraint(equalToConstant: 36).isActive = true
+            button.heightAnchor.constraint(equalToConstant: 30).isActive = true
+            stackView.addView(button, in: .leading)
+            overflowButton = button
         }
     }
 
-    /// Рассчитывает ширину плитки и режим показа названия в зависимости от
-    /// доступного места на панели и числа приложений.
-    ///
-    /// Переполнение: если все плитки не помещаются на полной ширине (140pt),
-    /// равномерно сжимаем их вплоть до минимальной ширины (44pt — только иконка).
-    /// При ширине ниже порога (~84pt) название скрывается, остаётся иконка +
-    /// бейдж количества окон. Если и при минимальной ширине приложений больше,
-    /// чем влезает — оставляем иконки (это ~30+ приложений на 1440pt; полноценный
-    /// скролл/overflow-меню — отдельная будущая задача, см. ARCHITECTURE.md).
-    private func layoutMetrics(appCount: Int) -> (width: CGFloat, showsTitle: Bool) {
-        // Зона плиток начинается после кнопки "Пуск" (leading + width + gap)
-        // и заканчивается у правого края (правый inset стека).
-        let leftReserved = startButtonLeading + startButtonWidth + startButtonGap
-        let rightInset = stackView.edgeInsets.right
-        let spacing = stackView.spacing
-        let availableWidth = panel.frame.width - leftReserved - rightInset
+    private func layoutMetrics(appCount: Int) -> TaskbarTileLayout {
+        let reserved = startButtonLeading + startButtonWidth + startButtonGap + stackView.edgeInsets.right
+        return TaskbarTileLayout.calculate(appCount: appCount,
+                                           availableWidth: panel.frame.width - reserved,
+                                           spacing: stackView.spacing)
+    }
 
-        let fullTileWidth: CGFloat = 140
-        let minTileWidth: CGFloat = 44
-        let titleThreshold: CGFloat = 84
-
-        let count = CGFloat(appCount)
-        let fullNeeded = count * fullTileWidth + max(0, count - 1) * spacing
-
-        if fullNeeded <= availableWidth {
-            return (fullTileWidth, true)
+    @objc private func showOverflow() {
+        guard let button = overflowButton else { return }
+        let menu = NSMenu(title: L10n.t("taskbar.overflow"))
+        for app in overflowApps {
+            let item = NSMenuItem(title: app.localizedName,
+                                  action: #selector(activateOverflowApp(_:)), keyEquivalent: "")
+            item.image = app.icon
+            item.target = self
+            item.representedObject = app
+            if app.windows.count > 1 {
+                let windowsMenu = NSMenu(title: app.localizedName)
+                let appItem = NSMenuItem(title: L10n.t("action.activateApp"),
+                                         action: #selector(activateOverflowApp(_:)), keyEquivalent: "")
+                appItem.target = self
+                appItem.representedObject = app
+                windowsMenu.addItem(appItem)
+                windowsMenu.addItem(.separator())
+                for window in app.windows {
+                    let title = window.title.isEmpty ? L10n.t("window.untitled") : window.title
+                    let windowItem = NSMenuItem(title: title, action: #selector(activateOverflowWindow(_:)),
+                                               keyEquivalent: "")
+                    windowItem.target = self
+                    windowItem.representedObject = window
+                    windowsMenu.addItem(windowItem)
+                }
+                item.action = nil
+                item.submenu = windowsMenu
+            }
+            menu.addItem(item)
         }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY), in: button)
+    }
 
-        let perTile = (availableWidth - max(0, count - 1) * spacing) / count
-        let width = max(minTileWidth, perTile)
-        return (width, width >= titleThreshold)
+    @objc private func activateOverflowApp(_ item: NSMenuItem) {
+        guard let app = item.representedObject as? RunningAppInfo else { return }
+        DispatchQueue.main.async { [weak self] in self?.handleTileClick(app: app) }
+    }
+
+    @objc private func activateOverflowWindow(_ item: NSMenuItem) {
+        guard let window = item.representedObject as? WindowInfo else { return }
+        DispatchQueue.main.async { [weak self] in self?.store.activate(window: window) }
     }
 
     private func handleTileClick(app: RunningAppInfo) {
@@ -161,12 +216,12 @@ final class TaskbarPanelController {
 
     private func handleSnapToggle(app: RunningAppInfo) {
         // Та же логика выбора целевого окна, что и у обычного клика активации.
-        guard let window = app.windows.first(where: { !$0.isMinimized }) ?? app.windows.first else { return }
+        guard let window = WindowActionService.preferredWindow(in: app) else { return }
         WindowSnapService.shared.toggleSnap(window)
     }
 
     private func handleMoveToScreen(app: RunningAppInfo, screenIndex: Int) {
-        guard let window = app.windows.first(where: { !$0.isMinimized }) ?? app.windows.first else { return }
+        guard let window = WindowActionService.preferredWindow(in: app) else { return }
         WindowScreenMoveService.moveWindow(window, toScreenAt: screenIndex)
     }
 
@@ -176,7 +231,7 @@ final class TaskbarPanelController {
 
     private func handleCloseWindow(app: RunningAppInfo) {
         // Та же логика выбора целевого окна, что и у остальных действий.
-        guard let window = app.windows.first(where: { !$0.isMinimized }) ?? app.windows.first else { return }
+        guard let window = WindowActionService.preferredWindow(in: app) else { return }
         store.close(window: window)
     }
 

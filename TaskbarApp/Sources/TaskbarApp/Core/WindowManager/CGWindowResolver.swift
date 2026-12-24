@@ -28,7 +28,8 @@ enum CGWindowResolver {
         }
 
         return info.compactMap { entry in
-            guard let pid = entry[kCGWindowOwnerPID as String] as? pid_t,
+            guard let layer = entry[kCGWindowLayer as String] as? Int, layer == 0,
+                  let pid = entry[kCGWindowOwnerPID as String] as? pid_t,
                   let windowNumber = entry[kCGWindowNumber as String] as? CGWindowID,
                   let boundsDict = entry[kCGWindowBounds as String] as? [String: CGFloat],
                   let x = boundsDict["X"], let y = boundsDict["Y"],

@@ -17,3 +17,7 @@
 "start.systemSettings" = "System Settings";
 "start.applications" = "Applications";
 "start.empty" = "(empty)";
+
+"menu.enablePreviews" = "Enable Window Previews";
+"taskbar.overflow" = "More applications";
+"action.activateApp" = "Switch to App";

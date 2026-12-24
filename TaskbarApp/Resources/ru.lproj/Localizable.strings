@@ -17,3 +17,7 @@
 "start.systemSettings" = "Системные настройки";
 "start.applications" = "Программы";
 "start.empty" = "(пусто)";
+
+"menu.enablePreviews" = "Включить превью окон";
+"taskbar.overflow" = "Ещё приложения";
+"action.activateApp" = "Переключиться на приложение";

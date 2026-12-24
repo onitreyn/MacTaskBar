@@ -7,6 +7,7 @@ import ApplicationServices
 /// каждый вызов `fetchWindows()` заново опрашивает AX-дерево приложения.
 /// Это дороже, чем инкрементальные обновления через AXObserver, но для MVP
 /// (Фаза 1) достаточно и значительно проще в отладке.
+@MainActor
 final class WindowManager {
 
     private let appElement: AXUIElement
@@ -47,12 +48,14 @@ final class WindowManager {
 
         let title = copyStringAttribute(axWindow, kAXTitleAttribute) ?? ""
         let isMinimized = copyBoolAttribute(axWindow, kAXMinimizedAttribute) ?? false
-        let frame = copyFrameAttribute(axWindow) ?? .zero
+        let frame = AXWindowFrameWriter.currentFrame(of: axWindow) ?? .zero
 
         // Сопоставляем окно с on-screen снапшотом — так получаем CGWindowID (для превью).
-        let matched = frame.width > 0 && frame.height > 0
-            ? onScreenWindows.first { CGWindowResolver.matches(frame, $0, pid: pid) }
-            : nil
+        let candidates = !isMinimized && frame.width > 0 && frame.height > 0
+            ? onScreenWindows.filter { CGWindowResolver.matches(frame, $0, pid: pid) }
+            : []
+        // Identical frames are common; a wrong preview is worse than no preview.
+        let matched = candidates.count == 1 ? candidates.first : nil
 
         // Идентификатор строим из pid + указателя на AXUIElement, приведённого к строке.
         // AXUIElement — CFType, поэтому используем его CFHash как стабильный (в рамках сессии) ключ.
@@ -86,24 +89,4 @@ final class WindowManager {
         return (ref as? Bool) ?? (ref as? NSNumber)?.boolValue
     }
 
-    private func copyFrameAttribute(_ element: AXUIElement) -> CGRect? {
-        var positionRef: CFTypeRef?
-        var sizeRef: CFTypeRef?
-
-        let posResult = AXUIElementCopyAttributeValue(element, kAXPositionAttribute as CFString, &positionRef)
-        let sizeResult = AXUIElementCopyAttributeValue(element, kAXSizeAttribute as CFString, &sizeRef)
-
-        guard posResult == .success, sizeResult == .success,
-              let positionRef, let sizeRef else { return nil }
-
-        var origin = CGPoint.zero
-        var size = CGSize.zero
-
-        // swiftlint:disable force_cast
-        AXValueGetValue(positionRef as! AXValue, .cgPoint, &origin)
-        AXValueGetValue(sizeRef as! AXValue, .cgSize, &size)
-        // swiftlint:enable force_cast
-
-        return CGRect(origin: origin, size: size)
-    }
 }

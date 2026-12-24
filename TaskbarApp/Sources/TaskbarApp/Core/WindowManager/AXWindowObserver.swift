@@ -14,14 +14,20 @@ final class AXWindowObserver {
 
     private let observer: AXObserver
     private let onEvent: () -> Void
+    private var observedWindows: [String: AXUIElement] = [:]
 
-    private static let notifications: [CFString] = [
+    private static let applicationNotifications: [CFString] = [
         kAXWindowCreatedNotification as CFString,
+        kAXFocusedWindowChangedNotification as CFString
+    ]
+
+    private static let windowNotifications: [CFString] = [
         kAXUIElementDestroyedNotification as CFString,
         kAXTitleChangedNotification as CFString,
         kAXWindowMiniaturizedNotification as CFString,
         kAXWindowDeminiaturizedNotification as CFString,
-        kAXFocusedWindowChangedNotification as CFString
+        kAXMovedNotification as CFString,
+        kAXResizedNotification as CFString
     ]
 
     /// Возвращает nil, если не удалось создать observer (например, процесс ещё
@@ -42,13 +48,33 @@ final class AXWindowObserver {
 
         let appElement = AXUIElementCreateApplication(pid)
         let refcon = Unmanaged.passUnretained(self).toOpaque()
-        for notification in Self.notifications {
+        for notification in Self.applicationNotifications {
             AXObserverAddNotification(observerRef, appElement, notification, refcon)
         }
 
         // Observer доставляет события через собственный run loop source; подключаем
         // его к главному run loop, чтобы callback'и приходили в main thread.
         CFRunLoopAddSource(CFRunLoopGetMain(), AXObserverGetRunLoopSource(observerRef), .defaultMode)
+    }
+
+    /// Window-level notifications are registered against the actual window element.
+    /// The periodic refresh remains a fallback for unsupported notifications.
+    func synchronize(windows: [WindowInfo]) {
+        let currentIDs = Set(windows.map { $0.id })
+        for id in Array(observedWindows.keys) where !currentIDs.contains(id) {
+            guard let element = observedWindows.removeValue(forKey: id) else { continue }
+            for notification in Self.windowNotifications {
+                AXObserverRemoveNotification(observer, element, notification)
+            }
+        }
+
+        let refcon = Unmanaged.passUnretained(self).toOpaque()
+        for window in windows where observedWindows[window.id] == nil {
+            observedWindows[window.id] = window.axElement
+            for notification in Self.windowNotifications {
+                AXObserverAddNotification(observer, window.axElement, notification, refcon)
+            }
+        }
     }
 
     deinit {

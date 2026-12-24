@@ -15,16 +15,17 @@ enum WindowScreenMoveService {
         let targetScreen = NSScreen.screens[index]
 
         // Используем АКТУАЛЬНЫЙ frame через AX — переданный `window.frame` мог устареть.
-        let currentFrame = AXWindowFrameWriter.currentFrame(of: window.axElement) ?? window.frame
-        let currentScreen = ScreenCoordinateConverter.screenContaining(quartzFrame: currentFrame)
-        if currentScreen === targetScreen { return }
+        guard let currentFrame = AXWindowFrameWriter.pendingFrame(for: window.id)
+            ?? AXWindowFrameWriter.currentFrame(of: window.axElement) else { return }
+        let currentScreen = ScreenCoordinateConverter.screenContaining(quartzFrame: currentFrame, fallbackToMain: false)
+        if currentScreen?.frame == targetScreen.frame { return }
 
         let targetFrame = centeredFrame(size: currentFrame.size, on: targetScreen)
         // Сохранённый pre-snap frame (если окно было снаплено на старом экране)
         // после переноса неактуален — иначе повторный «Растянуть» вернул бы окно
         // на старый экран.
         WindowSnapService.shared.invalidateSavedFrame(forWindowID: window.id)
-        AXWindowFrameWriter.applyWithRetry(targetFrame, to: window.axElement)
+        AXWindowFrameWriter.applyWithRetry(targetFrame, to: window.axElement, windowID: window.id)
     }
 
     /// Прямоугольник заданного размера, отцентрированный в видимой области

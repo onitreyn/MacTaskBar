@@ -19,12 +19,10 @@ enum WindowActionService {
             kCFBooleanFalse
         )
 
-        // Поднимаем окно (AXRaise action).
-        AXUIElementPerformAction(window.axElement, kAXRaiseAction as CFString)
-
         // Активируем владельца окна как приложение переднего плана.
         if let app = NSRunningApplication(processIdentifier: window.ownerPID) {
-            app.activate(options: [.activateIgnoringOtherApps, .activateAllWindows])
+            if app.isHidden { app.unhide() }
+            app.activate(options: [.activateIgnoringOtherApps])
         }
 
         // Belt-and-suspenders: прямое выставление frontmost через Accessibility
@@ -32,6 +30,22 @@ enum WindowActionService {
         // молча игнорируется системой, а AX-атрибут срабатывает надёжнее.
         let appElement = AXUIElementCreateApplication(window.ownerPID)
         AXUIElementSetAttributeValue(appElement, kAXFrontmostAttribute as CFString, kCFBooleanTrue)
+        // Explicitly focus and raise only the requested window after the app activation.
+        AXUIElementSetAttributeValue(appElement, kAXFocusedWindowAttribute as CFString, window.axElement)
+        AXUIElementPerformAction(window.axElement, kAXRaiseAction as CFString)
+    }
+
+    /// Prefer the actual focused window; AX window order is not guaranteed.
+    static func preferredWindow(in app: RunningAppInfo) -> WindowInfo? {
+        guard !app.windows.isEmpty else { return nil }
+        let element = AXUIElementCreateApplication(app.pid)
+        var ref: CFTypeRef?
+        if AXUIElementCopyAttributeValue(element, kAXFocusedWindowAttribute as CFString, &ref) == .success,
+           let ref, CFGetTypeID(ref) == AXUIElementGetTypeID(),
+           let focused = app.windows.first(where: { CFEqual($0.axElement, ref) && !$0.isMinimized }) {
+            return focused
+        }
+        return app.windows.first(where: { !$0.isMinimized }) ?? app.windows.first
     }
 
     /// Сворачивает окно в панель задач (аналог минимизации в Dock).
@@ -51,7 +65,8 @@ enum WindowActionService {
             kAXCloseButtonAttribute as CFString,
             &closeButtonRef
         )
-        guard result == .success, let closeButtonRef else { return }
+        guard result == .success, let closeButtonRef,
+              CFGetTypeID(closeButtonRef) == AXUIElementGetTypeID() else { return }
         // swiftlint:disable:next force_cast
         let closeButton = closeButtonRef as! AXUIElement
         AXUIElementPerformAction(closeButton, kAXPressAction as CFString)

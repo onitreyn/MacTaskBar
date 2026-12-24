@@ -22,6 +22,7 @@ final class TaskbarStore: ObservableObject {
     private var refreshTimer: Timer?
     private var refreshWorkItem: DispatchWorkItem?
     private var cancellables: Set<AnyCancellable> = []
+    private var lastPinnedBundleIDs: [String] = []
 
     /// Self-heal интервал опроса. Событийный AXObserver подхватывает изменения
     /// мгновенно, а этот медленный опрос страхует от приложений с неполным AX-деревом,
@@ -66,14 +67,14 @@ final class TaskbarStore: ObservableObject {
     /// Клик по плитке: если приложение уже активно — сворачиваем его окно,
     /// иначе активируем. Поведение заимствовано из macTaskbar (activateOrMinimize).
     func activateOrMinimize(app: RunningAppInfo) {
-        if app.isActive, let window = app.windows.first(where: { !$0.isMinimized }) {
+        guard let window = WindowActionService.preferredWindow(in: app) else { return }
+        let active = NSWorkspace.shared.frontmostApplication?.processIdentifier == app.pid
+        if active, !window.isMinimized {
             WindowActionService.minimize(window)
             refreshAllApps()
-            return
+        } else {
+            WindowActionService.activate(window)
         }
-
-        guard let window = app.windows.first(where: { !$0.isMinimized }) ?? app.windows.first else { return }
-        WindowActionService.activate(window)
     }
 
     func minimize(window: WindowInfo) {
@@ -128,6 +129,7 @@ final class TaskbarStore: ObservableObject {
         }
         lifecycleObserver.onAppActivated = { [weak self] app in
             self?.markActive(pid: app.processIdentifier)
+            self?.scheduleRefresh()
         }
     }
 
@@ -141,9 +143,12 @@ final class TaskbarStore: ObservableObject {
     }
 
     private func markActive(pid: pid_t) {
-        for index in apps.indices {
-            apps[index].isActive = (apps[index].pid == pid)
+        let updated = apps.map { app in
+            var item = app
+            item.isActive = item.pid == pid
+            return item
         }
+        assignApps(updated)
     }
 
     private func setupPinSubscription() {
@@ -182,6 +187,8 @@ final class TaskbarStore: ObservableObject {
     }
 
     private func refreshAllApps() {
+        // Retry observer registration for applications that were not AX-ready at launch.
+        if isAccessibilityGranted { registerObserversForAllRunningApps() }
         let onScreenWindows = CGWindowResolver.currentOnScreenWindows()
         let runningApps = currentRunningApps(onScreenWindows: onScreenWindows)
 
@@ -230,17 +237,22 @@ final class TaskbarStore: ObservableObject {
     /// поллинг), панель перерисовывается и плитки пересоздаются — из-за чего
     /// моргает hover-превью.
     private func assignApps(_ items: [RunningAppInfo]) {
-        guard !sameSnapshot(items, apps) else { return }
+        let pins = pinnedItemsStore.pinnedBundleIdentifiers
+        guard pins != lastPinnedBundleIDs || !sameSnapshot(items, apps) else { return }
+        lastPinnedBundleIDs = pins
         apps = items
     }
 
     private func sameSnapshot(_ a: [RunningAppInfo], _ b: [RunningAppInfo]) -> Bool {
         guard a.count == b.count else { return false }
         for (x, y) in zip(a, b) {
-            if x.id != y.id || x.isActive != y.isActive || x.isRunning != y.isRunning { return false }
+            if x.id != y.id || x.isActive != y.isActive || x.isRunning != y.isRunning ||
+                x.localizedName != y.localizedName || x.bundleIdentifier != y.bundleIdentifier { return false }
             guard x.windows.count == y.windows.count else { return false }
             for (wx, wy) in zip(x.windows, y.windows) {
-                if wx.id != wy.id || wx.title != wy.title || wx.isMinimized != wy.isMinimized { return false }
+                if wx.id != wy.id || wx.title != wy.title ||
+                    wx.isMinimized != wy.isMinimized || wx.windowNumber != wy.windowNumber ||
+                    !AXWindowFrameWriter.isApproximatelyEqual(wx.frame, wy.frame) { return false }
             }
         }
         return true
@@ -261,6 +273,7 @@ final class TaskbarStore: ObservableObject {
             }()
 
             let windows = manager.fetchWindows(onScreenWindows: onScreenWindows)
+            axObservers[pid]?.synchronize(windows: windows)
 
             // Приложения без окон (например, чисто фоновые agent-процессы,
             // случайно попавшие под .regular policy) не показываем в панели.
@@ -279,6 +292,9 @@ final class TaskbarStore: ObservableObject {
             )
         }
 
-        return updated.sorted { $0.localizedName.localizedCaseInsensitiveCompare($1.localizedName) == .orderedAscending }
+        return updated.sorted {
+            let comparison = $0.localizedName.localizedCaseInsensitiveCompare($1.localizedName)
+            return comparison == .orderedSame ? $0.pid < $1.pid : comparison == .orderedAscending
+        }
     }
 }

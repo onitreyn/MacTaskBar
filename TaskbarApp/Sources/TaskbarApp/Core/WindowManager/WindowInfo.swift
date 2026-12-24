@@ -19,7 +19,7 @@ struct WindowInfo: Identifiable, Hashable {
     /// Свёрнуто ли окно в данный момент.
     var isMinimized: Bool
 
-    /// Границы окна на экране (в координатах AppKit, low-left origin приведён отдельно при необходимости).
+    /// Window bounds in Quartz/AX points (top-left origin on the primary display).
     var frame: CGRect
 
     /// CGWindowID окна (из CGWindowList) — используется для превью через ScreenCaptureKit.

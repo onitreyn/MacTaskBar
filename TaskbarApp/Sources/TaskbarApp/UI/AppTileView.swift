@@ -7,9 +7,9 @@ import AppKit
 /// плитки сжимаются до иконок, название скрывается (см. TaskbarPanelController).
 final class AppTileView: NSView {
 
-    private let app: RunningAppInfo
+    private var app: RunningAppInfo
     private let showsTitle: Bool
-    private let isPinned: Bool
+    private var isPinned: Bool
     private let onClick: (RunningAppInfo) -> Void
     private let onSnapToggle: (RunningAppInfo) -> Void
     private let onMoveToScreen: (RunningAppInfo, Int) -> Void
@@ -26,6 +26,7 @@ final class AppTileView: NSView {
 
     private var previewPanel: NSPanel?
     private var isHovering = false
+    private var previewTask: Task<Void, Never>?
 
     init(
         app: RunningAppInfo,
@@ -51,6 +52,7 @@ final class AppTileView: NSView {
         self.onTogglePin = onTogglePin
         super.init(frame: .zero)
         setupSubviews()
+        toolTip = app.localizedName
     }
 
     required init?(coder: NSCoder) {
@@ -126,11 +128,32 @@ final class AppTileView: NSView {
     }
 
     deinit {
+        previewTask?.cancel()
         previewPanel?.orderOut(nil)
-        previewPanel = nil
+    }
+
+    /// Keep a tile alive across store snapshots; avoid losing its hover/menu state.
+    func update(app: RunningAppInfo, isPinned: Bool) {
+        let oldPreview = previewWindowID
+        self.app = app
+        self.isPinned = isPinned
+        imageView.image = app.icon
+        titleLabel.stringValue = app.localizedName
+        toolTip = app.localizedName
+        activeIndicator.isHidden = !app.isActive
+        countBadge.isHidden = app.windows.count <= 1
+        countBadgeLabel.stringValue = app.windows.count > 9 ? "9+" : String(app.windows.count)
+        needsDisplay = true
+        if oldPreview != previewWindowID {
+            dismissPreview()
+            if isHovering { showPreviewIfPossible() }
+        }
     }
 
     // MARK: - Hover preview
+    private var previewWindowID: CGWindowID? {
+        app.windows.first(where: { !$0.isMinimized && $0.windowNumber != nil })?.windowNumber
+    }
 
     override func mouseEntered(with event: NSEvent) {
         isHovering = true
@@ -139,18 +162,38 @@ final class AppTileView: NSView {
 
     override func mouseExited(with event: NSEvent) {
         isHovering = false
+        dismissPreview()
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        if newWindow == nil {
+            isHovering = false
+            dismissPreview()
+        }
+        super.viewWillMove(toWindow: newWindow)
+    }
+
+    func stopPreview() {
+        isHovering = false
+        dismissPreview()
+    }
+
+    private func dismissPreview() {
+        previewTask?.cancel()
+        previewTask = nil
         previewPanel?.orderOut(nil)
     }
 
     private func showPreviewIfPossible() {
-        // Превью только для запущенных приложений и окон, у которых известен CGWindowID.
-        guard app.isRunning,
-              let window = app.windows.first(where: { !$0.isMinimized }),
-              let windowID = window.windowNumber else { return }
-
-        Task { @MainActor [weak self] in
-            guard let image = await ThumbnailProvider.shared.captureThumbnail(windowID: windowID) else { return }
-            guard let self, self.isHovering else { return }
+        dismissPreview()
+        guard app.isRunning, let windowID = previewWindowID else { return }
+        previewTask = Task { @MainActor [weak self] in
+            // A short hover delay prevents capture storms while moving across tiles.
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            guard !Task.isCancelled, self?.isHovering == true else { return }
+            guard let image = await ThumbnailProvider.shared.captureThumbnail(windowID: windowID),
+                  !Task.isCancelled, let self, self.isHovering,
+                  self.window != nil, self.previewWindowID == windowID else { return }
             self.displayPreview(image)
         }
     }
@@ -184,6 +227,8 @@ final class AppTileView: NSView {
         panel.backgroundColor = .windowBackgroundColor
         panel.hasShadow = true
         panel.ignoresMouseEvents = true
+        panel.hidesOnDeactivate = false
+        panel.collectionBehavior = [.canJoinAllSpaces, .transient, .fullScreenAuxiliary, .ignoresCycle]
         // Выше панели задач, но ниже системных элементов вроде меню батареи.
         panel.level = .statusBar
         previewPanel = panel
@@ -192,9 +237,11 @@ final class AppTileView: NSView {
 
     private func positionPreviewPanel() {
         guard let panel = previewPanel, let window = self.window else { return }
-        let tileOnScreen = window.convertToScreen(frame)
-        let x = tileOnScreen.midX - panel.frame.width / 2
-        let y = tileOnScreen.maxY + 6
+        let tileOnScreen = window.convertToScreen(convert(bounds, to: nil))
+        let visible = window.screen?.visibleFrame ?? tileOnScreen
+        let centeredX = tileOnScreen.midX - panel.frame.width / 2
+        let x = max(visible.minX, min(centeredX, visible.maxX - panel.frame.width))
+        let y = max(visible.minY, min(tileOnScreen.maxY + 6, visible.maxY - panel.frame.height))
         panel.setFrameOrigin(NSPoint(x: x, y: y))
     }
 
@@ -216,7 +263,7 @@ final class AppTileView: NSView {
         countBadge.translatesAutoresizingMaskIntoConstraints = false
         addSubview(countBadge)
 
-        countBadgeLabel.stringValue = "\(count)"
+        countBadgeLabel.stringValue = count > 9 ? "9+" : String(count)
         countBadgeLabel.font = .systemFont(ofSize: 9, weight: .bold)
         countBadgeLabel.textColor = .white
         countBadgeLabel.alignment = .center
@@ -232,6 +279,7 @@ final class AppTileView: NSView {
     }
 
     @objc private func handleClick() {
+        dismissPreview()
         onClick(app)
     }
 
@@ -239,6 +287,7 @@ final class AppTileView: NSView {
     /// не конфликтует с `NSClickGestureRecognizer`, который обрабатывает
     /// обычный (левый) клик активации окна.
     override func menu(for event: NSEvent) -> NSMenu? {
+        dismissPreview()
         let menu = NSMenu()
 
         if app.isRunning {
@@ -399,6 +448,8 @@ final class AppTileView: NSView {
             onClick(app)
         }
     }
+
+    override var wantsUpdateLayer: Bool { true }
 
     override func updateLayer() {
         super.updateLayer()

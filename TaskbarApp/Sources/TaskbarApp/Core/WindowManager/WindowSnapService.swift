@@ -29,7 +29,8 @@ final class WindowSnapService {
         // Читаем АКТУАЛЬНЫЙ frame через AX, а не доверяем `window.frame` из снапшота:
         // тот мог устареть (например, сразу после «Переместить на экран N» без
         // промежуточного рефреша), из-за чего окно снапалось бы на старый экран.
-        guard let currentFrame = AXWindowFrameWriter.currentFrame(of: window.axElement) else { return }
+        guard let currentFrame = AXWindowFrameWriter.pendingFrame(for: window.id)
+            ?? AXWindowFrameWriter.currentFrame(of: window.axElement) else { return }
         guard let screen = screenContaining(currentFrame) else { return }
 
         let snapFrame = snapFrame(for: screen)
@@ -38,7 +39,7 @@ final class WindowSnapService {
             restore(window)
         } else {
             savedFrames[window.id] = currentFrame
-            AXWindowFrameWriter.applyWithRetry(snapFrame, to: window.axElement)
+            AXWindowFrameWriter.applyWithRetry(snapFrame, to: window.axElement, windowID: window.id)
         }
     }
 
@@ -59,7 +60,7 @@ final class WindowSnapService {
             // остаётся в текущем (snap) состоянии, пользователь подвинет сам.
             return
         }
-        AXWindowFrameWriter.applyWithRetry(previousFrame, to: window.axElement)
+        AXWindowFrameWriter.applyWithRetry(previousFrame, to: window.axElement, windowID: window.id)
         savedFrames.removeValue(forKey: window.id)
     }
 
