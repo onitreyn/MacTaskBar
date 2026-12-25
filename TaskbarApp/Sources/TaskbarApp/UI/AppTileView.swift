@@ -397,8 +397,8 @@ final class AppTileView: NSView, NSDraggingSource {
         }
 
         menu.addItem(.separator())
-        menu.addItem(plainItem(title: L10n.t("action.moveLeft"), action: #selector(moveLeft)))
-        menu.addItem(plainItem(title: L10n.t("action.moveRight"), action: #selector(moveRight)))
+        menu.addItem(plainItem(title: L10n.t("action.moveLeft"), action: #selector(moveTileLeft)))
+        menu.addItem(plainItem(title: L10n.t("action.moveRight"), action: #selector(moveTileRight)))
         menu.items.forEach { $0.target = self }
         return menu
     }
@@ -553,12 +553,12 @@ final class AppTileView: NSView, NSDraggingSource {
         DispatchQueue.main.async { [weak self] in self?.showPreview(manual: true) }
     }
 
-    @objc private func moveLeft() {
+    @objc private func moveTileLeft() {
         let key = item.orderKey
         DispatchQueue.main.async { [onMoveRelative] in onMoveRelative(key, -1) }
     }
 
-    @objc private func moveRight() {
+    @objc private func moveTileRight() {
         let key = item.orderKey
         DispatchQueue.main.async { [onMoveRelative] in onMoveRelative(key, 1) }
     }
