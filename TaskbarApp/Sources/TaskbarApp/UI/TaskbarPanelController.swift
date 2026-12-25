@@ -19,8 +19,23 @@ final class TaskbarPanelController: NSObject {
     private var tileIDs: [String] = []
     private var lastShowsTitle: Bool?
     private var lastTileWidth: CGFloat?
-    private var overflowApps: [RunningAppInfo] = []
+    private var overflowApps: [TaskbarItem] = []
     private var overflowButton: NSButton?
+    private let overflowPreview = WindowPreviewController()
+    private var overflowPreviewItemID: String?
+    private var overflowPreviewSignature: [String] = []
+
+    private func previewSignature(_ tile: TaskbarItem) -> [String] {
+        tile.app.windows.map { window in
+            [window.id, window.title, String(window.isMinimized), window.windowNumber.map { String($0) } ?? "-"].joined(separator: "|")
+        }
+    }
+
+    private func hideOverflowPreview() {
+        overflowPreview.hide()
+        overflowPreviewItemID = nil
+        overflowPreviewSignature = []
+    }
 
 
     // Геометрия левой зоны с кнопкой "Пуск" (используется и в layout, и в расчёте ширины плиток).
@@ -33,6 +48,11 @@ final class TaskbarPanelController: NSObject {
         self.store = store
         super.init()
         setupStackView()
+        startButton.configureTaskbarActions(
+            currentMode: { [weak store] in store?.groupingMode ?? .applications },
+            changeMode: { [weak store] in store?.setGrouping($0) },
+            resetOrder: { [weak store] in store?.resetOrder() }
+        )
         subscribe()
     }
 
@@ -42,6 +62,7 @@ final class TaskbarPanelController: NSObject {
 
     func hide() {
         tiles.forEach { $0.stopPreview() }
+        hideOverflowPreview()
         panel.orderOut(nil)
     }
 
@@ -73,27 +94,37 @@ final class TaskbarPanelController: NSObject {
     }
 
     private func subscribe() {
-        cancellable = store.$apps
+        cancellable = store.$tiles
             .receive(on: DispatchQueue.main)
             .sink { [weak self] apps in
                 self?.render(apps: apps)
             }
     }
 
-    private func render(apps: [RunningAppInfo]) {
+    private func render(apps: [TaskbarItem]) {
         let layout = layoutMetrics(appCount: apps.count)
         let shown = Array(apps.prefix(layout.visibleCount))
         overflowApps = Array(apps.dropFirst(layout.visibleCount))
+        if overflowPreview.isVisible, let id = overflowPreviewItemID {
+            // A hidden tile can disappear or change while its modal preview is open.
+            // Close rather than keep stale controls aimed at an obsolete AX element.
+            if let current = overflowApps.first(where: { $0.id == id }) {
+                if previewSignature(current) != overflowPreviewSignature { hideOverflowPreview() }
+            } else {
+                hideOverflowPreview()
+            }
+        }
         let ids = shown.map { $0.id }
         // Update existing tiles for changes in focus, previews or pin state.
         if ids == tileIDs, layout.showsTitle == lastShowsTitle,
            layout.tileWidth == lastTileWidth, layout.hasOverflow == (overflowButton != nil) {
-            for (tile, app) in zip(tiles, shown) {
-                tile.update(app: app, isPinned: app.bundleIdentifier.map { store.isPinned($0) } ?? false)
+            for (tile, item) in zip(tiles, shown) {
+                tile.update(item: item, isPinned: item.app.bundleIdentifier.map { store.isPinned($0) } ?? false)
             }
             return
         }
 
+        hideOverflowPreview()
         for view in stackView.views {
             stackView.removeView(view)
             view.removeFromSuperview()
@@ -103,13 +134,13 @@ final class TaskbarPanelController: NSObject {
         tileIDs = ids
         lastShowsTitle = layout.showsTitle
         lastTileWidth = layout.tileWidth
-        for app in shown {
+        for item in shown {
             let tile = AppTileView(
-                app: app,
+                item: item,
                 showsTitle: layout.showsTitle,
-                isPinned: app.bundleIdentifier.map { store.isPinned($0) } ?? false,
-                onClick: { [weak self] tappedApp in
-                    self?.handleTileClick(app: tappedApp)
+                isPinned: item.app.bundleIdentifier.map { store.isPinned($0) } ?? false,
+                onClick: { [weak self] tappedItem in
+                    self?.handleTileClick(item: tappedItem)
                 },
                 onSnapToggle: { [weak self] tappedApp in
                     self?.handleSnapToggle(app: tappedApp)
@@ -128,6 +159,15 @@ final class TaskbarPanelController: NSObject {
                 },
                 onTogglePin: { [weak self] tappedApp in
                     self?.handleTogglePin(app: tappedApp)
+                },
+                onPreviewAction: { [weak self] action, window in
+                    self?.handlePreviewAction(action, window: window)
+                },
+                onReorder: { [weak self] source, target, after in
+                    self?.store.moveTile(source, relativeTo: target, after: after)
+                },
+                onMoveRelative: { [weak self] source, offset in
+                    self?.store.moveTile(source, by: offset)
                 }
             )
             tile.translatesAutoresizingMaskIntoConstraints = false
@@ -160,39 +200,72 @@ final class TaskbarPanelController: NSObject {
     @objc private func showOverflow() {
         guard let button = overflowButton else { return }
         let menu = NSMenu(title: L10n.t("taskbar.overflow"))
-        for app in overflowApps {
-            let item = NSMenuItem(title: app.localizedName,
-                                  action: #selector(activateOverflowApp(_:)), keyEquivalent: "")
+        for tile in overflowApps {
+            let app = tile.app
+            let item = NSMenuItem(title: tile.tooltip, action: nil, keyEquivalent: "")
             item.image = app.icon
-            item.target = self
-            item.representedObject = app
+            let actions = NSMenu(title: tile.title)
+            let activateItem = NSMenuItem(title: L10n.t(app.isRunning ? "action.activateApp" : "action.launch"),
+                                          action: #selector(activateOverflowApp(_:)), keyEquivalent: "")
+            activateItem.target = self
+            activateItem.representedObject = tile
+            actions.addItem(activateItem)
+            if !app.windows.isEmpty {
+                let previewItem = NSMenuItem(title: L10n.t("preview.show"), action: #selector(previewOverflowApp(_:)), keyEquivalent: "")
+                previewItem.target = self
+                previewItem.representedObject = tile
+                actions.addItem(previewItem)
+            }
             if app.windows.count > 1 {
-                let windowsMenu = NSMenu(title: app.localizedName)
-                let appItem = NSMenuItem(title: L10n.t("action.activateApp"),
-                                         action: #selector(activateOverflowApp(_:)), keyEquivalent: "")
-                appItem.target = self
-                appItem.representedObject = app
-                windowsMenu.addItem(appItem)
-                windowsMenu.addItem(.separator())
+                actions.addItem(.separator())
                 for window in app.windows {
                     let title = window.title.isEmpty ? L10n.t("window.untitled") : window.title
                     let windowItem = NSMenuItem(title: title, action: #selector(activateOverflowWindow(_:)),
                                                keyEquivalent: "")
                     windowItem.target = self
                     windowItem.representedObject = window
-                    windowsMenu.addItem(windowItem)
+                    actions.addItem(windowItem)
                 }
-                item.action = nil
-                item.submenu = windowsMenu
             }
+            actions.addItem(.separator())
+            let front = NSMenuItem(title: L10n.t("action.moveToFront"), action: #selector(moveOverflowToFront(_:)), keyEquivalent: "")
+            front.target = self
+            front.representedObject = tile.orderKey
+            actions.addItem(front)
+            item.submenu = actions
             menu.addItem(item)
         }
         menu.popUp(positioning: nil, at: NSPoint(x: 0, y: button.bounds.maxY), in: button)
     }
 
+    @objc private func previewOverflowApp(_ item: NSMenuItem) {
+        guard let tile = item.representedObject as? TaskbarItem else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, let anchor = self.overflowButton else { return }
+            guard let current = self.overflowApps.first(where: { $0.id == tile.id }) else { return }
+            self.overflowPreviewItemID = current.id
+            self.overflowPreviewSignature = self.previewSignature(current)
+            self.overflowPreview.show(item: current, anchor: anchor, manual: true,
+                                      onInsideChange: { _ in },
+                                      onDismiss: { [weak self] in self?.hideOverflowPreview() },
+                                      onAction: { [weak self] action, window in
+                                          guard let self else { return }
+                                          self.hideOverflowPreview()
+                                          DispatchQueue.main.async { [weak self] in
+                                              self?.handlePreviewAction(action, window: window)
+                                          }
+                                      })
+        }
+    }
+
+    @objc private func moveOverflowToFront(_ item: NSMenuItem) {
+        guard let key = item.representedObject as? String else { return }
+        DispatchQueue.main.async { [weak self] in self?.store.moveTileToFront(key) }
+    }
+
     @objc private func activateOverflowApp(_ item: NSMenuItem) {
-        guard let app = item.representedObject as? RunningAppInfo else { return }
-        DispatchQueue.main.async { [weak self] in self?.handleTileClick(app: app) }
+        guard let tile = item.representedObject as? TaskbarItem else { return }
+        DispatchQueue.main.async { [weak self] in self?.handleTileClick(item: tile) }
     }
 
     @objc private func activateOverflowWindow(_ item: NSMenuItem) {
@@ -200,13 +273,23 @@ final class TaskbarPanelController: NSObject {
         DispatchQueue.main.async { [weak self] in self?.store.activate(window: window) }
     }
 
-    private func handleTileClick(app: RunningAppInfo) {
+    private func handleTileClick(item: TaskbarItem) {
+        let app = item.app
         if app.isRunning {
             // Клик по активному приложению сворачивает его, по неактивному — активирует.
-            store.activateOrMinimize(app: app)
+            store.activateOrMinimize(app: app, exactWindow: item.individualWindow)
         } else if let bundleIdentifier = app.bundleIdentifier {
             // Закреплённое, но не запущенное приложение — запускаем.
             store.launch(bundleIdentifier: bundleIdentifier)
+        }
+    }
+
+    private func handlePreviewAction(_ action: WindowPreviewAction, window: WindowInfo) {
+        switch action {
+        case .activate: store.activate(window: window)
+        case .minimize: store.minimize(window: window)
+        case .fill: WindowSnapService.shared.toggleSnap(window)
+        case .close: store.close(window: window)
         }
     }
 

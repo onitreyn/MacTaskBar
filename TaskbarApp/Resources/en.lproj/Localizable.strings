@@ -21,3 +21,17 @@
 "menu.enablePreviews" = "Enable Window Previews";
 "taskbar.overflow" = "More applications";
 "action.activateApp" = "Switch to App";
+"menu.grouping" = "Window Grouping";
+"grouping.applications" = "Group by Application";
+"grouping.windows" = "One Button per Window";
+"menu.resetOrder" = "Reset Manual Order";
+"action.moveLeft" = "Move Left";
+"action.moveRight" = "Move Right";
+"action.moveToFront" = "Move to Front";
+"preview.show" = "Show Window Previews";
+"preview.dismiss" = "Dismiss Previews";
+"preview.activate" = "Activate Window";
+"preview.minimize" = "Minimize Window";
+"preview.minimized" = "Minimized";
+"preview.noThumbnail" = "No thumbnail";
+"preview.open" = "Open";

@@ -26,6 +26,9 @@ struct WindowInfo: Identifiable, Hashable {
     /// nil, если окно не сопоставлено on-screen снапшоту (например, свёрнуто).
     var windowNumber: CGWindowID?
 
+    /// A document identifier, if exposed by AX (never persisted in raw form).
+    var documentIdentifier: String? = nil
+
     static func == (lhs: WindowInfo, rhs: WindowInfo) -> Bool {
         lhs.id == rhs.id
     }
@@ -54,6 +57,7 @@ struct RunningAppInfo: Identifiable, Hashable {
 
     /// Активно ли приложение (foreground) в данный момент.
     var isActive: Bool
+    var focusedWindowID: String? = nil
 
     /// Запущено ли приложение. У закреплённых не запущенных — false.
     var isRunning: Bool

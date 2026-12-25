@@ -69,7 +69,8 @@ final class WindowManager {
             title: title,
             isMinimized: isMinimized,
             frame: frame,
-            windowNumber: matched?.windowNumber
+            windowNumber: matched?.windowNumber,
+            documentIdentifier: copyStringAttribute(axWindow, kAXDocumentAttribute)
         )
     }
 

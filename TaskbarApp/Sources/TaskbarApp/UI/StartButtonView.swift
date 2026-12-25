@@ -6,6 +6,17 @@ import AppKit
 final class StartButtonView: NSView {
 
     private let imageView = NSImageView()
+    private var currentMode: (() -> TaskbarGroupingMode)?
+    private var changeMode: ((TaskbarGroupingMode) -> Void)?
+    private var resetOrder: (() -> Void)?
+
+    func configureTaskbarActions(currentMode: @escaping () -> TaskbarGroupingMode,
+                                 changeMode: @escaping (TaskbarGroupingMode) -> Void,
+                                 resetOrder: @escaping () -> Void) {
+        self.currentMode = currentMode
+        self.changeMode = changeMode
+        self.resetOrder = resetOrder
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -56,7 +67,22 @@ final class StartButtonView: NSView {
         let programs = NSMenuItem(title: L10n.t("start.applications"), action: nil, keyEquivalent: "")
         programs.submenu = applicationsSubmenu()
         menu.addItem(programs)
+        menu.addItem(.separator())
 
+        let grouping = NSMenuItem(title: L10n.t("menu.grouping"), action: nil, keyEquivalent: "")
+        let groupingMenu = NSMenu()
+        for mode in TaskbarGroupingMode.allCases {
+            let item = NSMenuItem(title: L10n.t(mode.localizationKey), action: #selector(selectGrouping(_:)), keyEquivalent: "")
+            item.representedObject = mode.rawValue
+            item.target = self
+            item.state = currentMode?() == mode ? .on : .off
+            groupingMenu.addItem(item)
+        }
+        grouping.submenu = groupingMenu
+        menu.addItem(grouping)
+        let reset = NSMenuItem(title: L10n.t("menu.resetOrder"), action: #selector(resetManualOrder), keyEquivalent: "")
+        reset.target = self
+        menu.addItem(reset)
         menu.addItem(.separator())
 
         let quit = NSMenuItem(title: L10n.t("menu.quit"), action: #selector(quitApp), keyEquivalent: "")
@@ -86,6 +112,15 @@ final class StartButtonView: NSView {
     }
 
     // MARK: - Actions
+
+    @objc private func selectGrouping(_ item: NSMenuItem) {
+        guard let raw = item.representedObject as? String, let mode = TaskbarGroupingMode(rawValue: raw) else { return }
+        changeMode?(mode)
+    }
+
+    @objc private func resetManualOrder() {
+        resetOrder?()
+    }
 
     @objc private func openFinder() {
         NSWorkspace.shared.open(FileManager.default.homeDirectoryForCurrentUser)

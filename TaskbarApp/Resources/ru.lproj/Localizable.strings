@@ -21,3 +21,17 @@
 "menu.enablePreviews" = "Включить превью окон";
 "taskbar.overflow" = "Ещё приложения";
 "action.activateApp" = "Переключиться на приложение";
+"menu.grouping" = "Группировка окон";
+"grouping.applications" = "По приложениям";
+"grouping.windows" = "Отдельная кнопка для каждого окна";
+"menu.resetOrder" = "Сбросить ручной порядок";
+"action.moveLeft" = "Передвинуть влево";
+"action.moveRight" = "Передвинуть вправо";
+"action.moveToFront" = "Переместить в начало";
+"preview.show" = "Показать превью окон";
+"preview.dismiss" = "Закрыть превью";
+"preview.activate" = "Активировать окно";
+"preview.minimize" = "Свернуть окно";
+"preview.minimized" = "Свёрнуто";
+"preview.noThumbnail" = "Нет миниатюры";
+"preview.open" = "Открыто";

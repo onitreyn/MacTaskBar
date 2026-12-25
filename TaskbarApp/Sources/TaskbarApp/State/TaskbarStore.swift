@@ -13,6 +13,49 @@ import Combine
 final class TaskbarStore: ObservableObject {
 
     @Published private(set) var apps: [RunningAppInfo] = []
+    @Published private(set) var tiles: [TaskbarItem] = []
+    @Published private(set) var groupingMode: TaskbarGroupingMode
+    private let defaults: UserDefaults
+    private let presentation = TaskbarPresentation()
+    private static let groupingKey = "TaskbarApp.groupingMode"
+
+    private var orderKey: String { "TaskbarApp.manualOrder." + groupingMode.rawValue }
+    private var savedOrder: [String] { defaults.stringArray(forKey: orderKey) ?? [] }
+
+    func setGrouping(_ mode: TaskbarGroupingMode) {
+        guard mode != groupingMode else { return }
+        groupingMode = mode
+        defaults.set(mode.rawValue, forKey: Self.groupingKey)
+        publishTiles()
+    }
+
+    func resetOrder() {
+        defaults.removeObject(forKey: orderKey)
+        publishTiles()
+    }
+
+    func moveTile(_ source: String, relativeTo target: String, after: Bool) {
+        guard let order = TaskbarOrdering.moving(source, relativeTo: target, after: after,
+                                                visible: tiles.map({ $0.orderKey }), saved: savedOrder) else { return }
+        defaults.set(order, forKey: orderKey)
+        publishTiles()
+    }
+
+    func moveTile(_ source: String, by offset: Int) {
+        guard let index = tiles.firstIndex(where: { $0.orderKey == source }) else { return }
+        let target = index + offset
+        guard tiles.indices.contains(target) else { return }
+        moveTile(source, relativeTo: tiles[target].orderKey, after: offset > 0)
+    }
+
+    func moveTileToFront(_ source: String) {
+        guard let target = tiles.first?.orderKey, target != source else { return }
+        moveTile(source, relativeTo: target, after: false)
+    }
+
+    private func publishTiles() {
+        tiles = presentation.items(from: apps, mode: groupingMode, saved: savedOrder)
+    }
     @Published private(set) var isAccessibilityGranted: Bool = PermissionsService.shared.isAccessibilityGranted
 
     private let lifecycleObserver = AppLifecycleObserver()
@@ -29,8 +72,10 @@ final class TaskbarStore: ObservableObject {
     /// которые не шлют нужные уведомления (подход заимствован из macTaskbar).
     private let pollInterval: TimeInterval = 1.0
 
-    init() {
-        pinnedItemsStore = PinnedItemsStore()
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        self.groupingMode = defaults.string(forKey: Self.groupingKey).flatMap(TaskbarGroupingMode.init(rawValue:)) ?? .applications
+        pinnedItemsStore = PinnedItemsStore(defaults: defaults)
         setupLifecycleCallbacks()
         AppLauncherIndex.shared.refresh()
         setupPinSubscription()
@@ -66,9 +111,10 @@ final class TaskbarStore: ObservableObject {
 
     /// Клик по плитке: если приложение уже активно — сворачиваем его окно,
     /// иначе активируем. Поведение заимствовано из macTaskbar (activateOrMinimize).
-    func activateOrMinimize(app: RunningAppInfo) {
+    func activateOrMinimize(app: RunningAppInfo, exactWindow: Bool = false) {
         guard let window = WindowActionService.preferredWindow(in: app) else { return }
-        let active = NSWorkspace.shared.frontmostApplication?.processIdentifier == app.pid
+        let appActive = NSWorkspace.shared.frontmostApplication?.processIdentifier == app.pid
+        let active = appActive && (!exactWindow || WindowActionService.focusedWindow(in: app)?.id == window.id)
         if active, !window.isMinimized {
             WindowActionService.minimize(window)
             refreshAllApps()
@@ -146,6 +192,7 @@ final class TaskbarStore: ObservableObject {
         let updated = apps.map { app in
             var item = app
             item.isActive = item.pid == pid
+            item.focusedWindowID = item.isActive ? WindowActionService.focusedWindow(in: item)?.id : nil
             return item
         }
         assignApps(updated)
@@ -194,10 +241,10 @@ final class TaskbarStore: ObservableObject {
 
         // Закреплённые приложения первыми (в порядке закрепления): запущенные — как
         // обычные плитки, не запущенные — как плитки-лаунчеры (клик запускает).
-        var runningByBundleID: [String: RunningAppInfo] = [:]
+        var runningByBundleID: [String: [RunningAppInfo]] = [:]
         for app in runningApps {
             if let bundleID = app.bundleIdentifier {
-                runningByBundleID[bundleID] = app
+                runningByBundleID[bundleID, default: []].append(app)
             }
         }
 
@@ -207,7 +254,7 @@ final class TaskbarStore: ObservableObject {
         for bundleID in pinnedItemsStore.pinnedBundleIdentifiers {
             pinnedBundleIDs.insert(bundleID)
             if let running = runningByBundleID[bundleID] {
-                items.append(running)
+                items.append(contentsOf: running)
             } else if let entry = AppLauncherIndex.shared.entry(forBundleIdentifier: bundleID) {
                 items.append(
                     RunningAppInfo(
@@ -241,17 +288,20 @@ final class TaskbarStore: ObservableObject {
         guard pins != lastPinnedBundleIDs || !sameSnapshot(items, apps) else { return }
         lastPinnedBundleIDs = pins
         apps = items
+        publishTiles()
     }
 
     private func sameSnapshot(_ a: [RunningAppInfo], _ b: [RunningAppInfo]) -> Bool {
         guard a.count == b.count else { return false }
         for (x, y) in zip(a, b) {
             if x.id != y.id || x.isActive != y.isActive || x.isRunning != y.isRunning ||
-                x.localizedName != y.localizedName || x.bundleIdentifier != y.bundleIdentifier { return false }
+                x.localizedName != y.localizedName || x.bundleIdentifier != y.bundleIdentifier ||
+                x.focusedWindowID != y.focusedWindowID { return false }
             guard x.windows.count == y.windows.count else { return false }
             for (wx, wy) in zip(x.windows, y.windows) {
                 if wx.id != wy.id || wx.title != wy.title ||
                     wx.isMinimized != wy.isMinimized || wx.windowNumber != wy.windowNumber ||
+                    wx.documentIdentifier != wy.documentIdentifier ||
                     !AXWindowFrameWriter.isApproximatelyEqual(wx.frame, wy.frame) { return false }
             }
         }
@@ -279,17 +329,19 @@ final class TaskbarStore: ObservableObject {
             // случайно попавшие под .regular policy) не показываем в панели.
             guard !windows.isEmpty else { continue }
 
-            updated.append(
-                RunningAppInfo(
-                    pid: pid,
-                    bundleIdentifier: app.bundleIdentifier,
-                    localizedName: app.localizedName ?? app.bundleIdentifier ?? "Unknown",
-                    icon: app.icon,
-                    windows: windows,
-                    isActive: pid == frontmostPID,
-                    isRunning: true
-                )
+            var info = RunningAppInfo(
+                pid: pid,
+                bundleIdentifier: app.bundleIdentifier,
+                localizedName: app.localizedName ?? app.bundleIdentifier ?? "Unknown",
+                icon: app.icon,
+                windows: windows,
+                isActive: pid == frontmostPID,
+                isRunning: true
             )
+            if info.isActive {
+                info.focusedWindowID = WindowActionService.focusedWindow(in: info)?.id
+            }
+            updated.append(info)
         }
 
         return updated.sorted {

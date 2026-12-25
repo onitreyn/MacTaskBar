@@ -35,17 +35,20 @@ enum WindowActionService {
         AXUIElementPerformAction(window.axElement, kAXRaiseAction as CFString)
     }
 
-    /// Prefer the actual focused window; AX window order is not guaranteed.
-    static func preferredWindow(in app: RunningAppInfo) -> WindowInfo? {
+    static func focusedWindow(in app: RunningAppInfo) -> WindowInfo? {
         guard !app.windows.isEmpty else { return nil }
         let element = AXUIElementCreateApplication(app.pid)
         var ref: CFTypeRef?
         if AXUIElementCopyAttributeValue(element, kAXFocusedWindowAttribute as CFString, &ref) == .success,
-           let ref, CFGetTypeID(ref) == AXUIElementGetTypeID(),
-           let focused = app.windows.first(where: { CFEqual($0.axElement, ref) && !$0.isMinimized }) {
-            return focused
+           let ref, CFGetTypeID(ref) == AXUIElementGetTypeID() {
+            return app.windows.first(where: { CFEqual($0.axElement, ref) && !$0.isMinimized })
         }
-        return app.windows.first(where: { !$0.isMinimized }) ?? app.windows.first
+        return nil
+    }
+
+    /// Prefer the actual focused window; AX window order is not guaranteed.
+    static func preferredWindow(in app: RunningAppInfo) -> WindowInfo? {
+        focusedWindow(in: app) ?? app.windows.first(where: { !$0.isMinimized }) ?? app.windows.first
     }
 
     /// Сворачивает окно в панель задач (аналог минимизации в Dock).

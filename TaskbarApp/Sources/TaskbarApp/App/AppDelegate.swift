@@ -1,7 +1,7 @@
 import AppKit
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private let store = TaskbarStore()
     private var panelControllers: [TaskbarPanelController] = []
@@ -110,6 +110,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             appMenu.addItem(previewItem)
         }
 
+        let groupingItem = NSMenuItem(title: L10n.t("menu.grouping"), action: nil, keyEquivalent: "")
+        let groupingMenu = NSMenu()
+        groupingMenu.delegate = self
+        for mode in TaskbarGroupingMode.allCases {
+            let item = NSMenuItem(title: L10n.t(mode.localizationKey), action: #selector(selectGrouping(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = mode.rawValue
+            item.state = store.groupingMode == mode ? .on : .off
+            groupingMenu.addItem(item)
+        }
+        groupingItem.submenu = groupingMenu
+        appMenu.addItem(groupingItem)
+        let resetItem = NSMenuItem(title: L10n.t("menu.resetOrder"), action: #selector(resetManualOrder), keyEquivalent: "")
+        resetItem.target = self
+        appMenu.addItem(resetItem)
+
         let languageItem = NSMenuItem(title: L10n.t("menu.language"), action: nil, keyEquivalent: "")
         languageItem.submenu = languageMenu()
         appMenu.addItem(languageItem)
@@ -141,6 +157,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             menu.addItem(item)
         }
         return menu
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) {
+        for item in menu.items {
+            guard let raw = item.representedObject as? String,
+                  let mode = TaskbarGroupingMode(rawValue: raw) else { continue }
+            item.state = store.groupingMode == mode ? .on : .off
+        }
+    }
+
+    @objc private func selectGrouping(_ item: NSMenuItem) {
+        guard let raw = item.representedObject as? String, let mode = TaskbarGroupingMode(rawValue: raw) else { return }
+        store.setGrouping(mode)
+    }
+
+    @objc private func resetManualOrder() {
+        store.resetOrder()
     }
 
     @objc private func selectLanguage(_ sender: NSMenuItem) {
